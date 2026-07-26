@@ -175,6 +175,15 @@ Access the application at `http://localhost:7860`.
 
 ---
 
+## 👤 Author & Connect
+
+**Tarun P** — Machine Learning & Full Stack Developer
+- 🌐 Portfolio: [tarun-ml.vercel.app](https://tarun-ml.vercel.app/)
+- 🐙 GitHub: [@tarun05-design](https://github.com/tarun05-design)
+- 📧 Email: [tarunparthasarathy65@gmail.com](mailto:tarunparthasarathy65@gmail.com)
+
+---
+
 ## 📄 License
 
 This project is open-source and available under the [MIT License](LICENSE).
