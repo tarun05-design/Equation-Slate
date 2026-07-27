@@ -285,14 +285,14 @@
       metaDiv.className = "sol-meta";
       const lines = [];
       lines.push(`Kind: ${sol.kind} | Input: ${sol.sympy_input}`);
-      if (sol.kind === "equation") {
+      if (sol.kind === "equation" || sol.kind === "system") {
         lines.push(
           sol.solutions && sol.solutions.length
             ? `Solutions: ${sol.solutions.join(", ")}`
             : "No closed-form solutions found."
         );
       } else {
-        lines.push(`Simplified: ${sol.simplified}`);
+        if (sol.simplified) lines.push(`Simplified: ${sol.simplified}`);
         if (sol.numeric_value) lines.push(`Numeric value: ${sol.numeric_value}`);
       }
       metaDiv.textContent = lines.join("\n");

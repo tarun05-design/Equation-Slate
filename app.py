@@ -41,10 +41,8 @@ def create_app():
     cfg.MODEL_WEIGHTS_DIR.mkdir(parents=True, exist_ok=True)
 
     recognizer = get_recognizer(device=cfg.DEVICE, weights_dir=cfg.MODEL_WEIGHTS_DIR)
-    try:
-        recognizer.warm_up()
-    except Exception as exc:
-        logger.warning("Eager model warmup skipped: %s", exc)
+    import threading
+    threading.Thread(target=recognizer.warm_up, daemon=True).start()
 
     # ------------------------------------------------------------------
     # Helpers

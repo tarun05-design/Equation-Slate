@@ -50,8 +50,26 @@ def _clean_latex_for_parsing(latex: str) -> str:
     cleaned = cleaned.strip("$").strip()
 
     # Strip environment wrappers that trip up SymPy parse_latex
-    cleaned = re.sub(r"\\begin\{(?:array|matrix|pmatrix|bmatrix)\}(?:\{[^}]*\})?", "", cleaned)
-    cleaned = re.sub(r"\\end\{(?:array|matrix|pmatrix|bmatrix)\}", "", cleaned)
+    cleaned = re.sub(r"\\begin\{(?:array|cases|aligned|matrix|pmatrix|bmatrix|gather|subarray)\}(?:\{[^}]*\})?", "", cleaned)
+    cleaned = re.sub(r"\\end\{(?:array|cases|aligned|matrix|pmatrix|bmatrix|gather|subarray)\}", "", cleaned)
+    cleaned = cleaned.replace("&", "")
+
+    # Strip redundant outer enclosing braces
+    while cleaned.startswith("{") and cleaned.endswith("}"):
+        depth = 0
+        is_wrapped = True
+        for i, char in enumerate(cleaned):
+            if char == "{":
+                depth += 1
+            elif char == "}":
+                depth -= 1
+            if depth == 0 and i < len(cleaned) - 1:
+                is_wrapped = False
+                break
+        if is_wrapped:
+            cleaned = cleaned[1:-1].strip()
+        else:
+            break
 
     # Strip font styling macros like \mathit{...}, \mathrm{...}, \mathbf{...}, \mathcal{...}, \text{...}
     cleaned = re.sub(r"\\(?:math(?:it|rm|bf|cal|tt|sf|bb)|text|operatorname)\{([^}]*)\}", r"\1", cleaned)
@@ -263,8 +281,128 @@ def _try_solve_ode(expr: sympy.Basic, latex: str, cleaned: str) -> Optional[Solv
     )
 
 
+def _extract_system_equations(latex: str) -> List[str]:
+    """Extract individual equation LaTeX strings if the input contains a system of equations."""
+    raw = latex.strip().strip("$")
+    cleaned = re.sub(
+        r"\\begin\{(?:array|cases|aligned|matrix|pmatrix|bmatrix|gather|subarray)\}(?:\{[^}]*\})?",
+        "",
+        raw,
+    )
+    cleaned = re.sub(
+        r"\\end\{(?:array|cases|aligned|matrix|pmatrix|bmatrix|gather|subarray)\}",
+        "",
+        cleaned,
+    )
+    cleaned = cleaned.replace("&", "")
+
+    parts = re.split(r"\\\\|\\cr|\n|;", cleaned)
+    if len(parts) == 1 and cleaned.count("=") > 1:
+        if r"\quad" in cleaned:
+            parts = cleaned.split(r"\quad")
+        elif r"\qquad" in cleaned:
+            parts = cleaned.split(r"\qquad")
+        elif "," in cleaned:
+            parts = cleaned.split(",")
+
+    eq_strings = []
+    for part in parts:
+        p = part.strip()
+        while p.startswith("{") and p.endswith("}"):
+            depth = 0
+            is_wrapped = True
+            for i, char in enumerate(p):
+                if char == "{":
+                    depth += 1
+                elif char == "}":
+                    depth -= 1
+                if depth == 0 and i < len(p) - 1:
+                    is_wrapped = False
+                    break
+            if is_wrapped:
+                p = p[1:-1].strip()
+            else:
+                break
+        if p and "=" in p:
+            eq_strings.append(p)
+
+    return eq_strings if len(eq_strings) > 1 else []
+
+
+def _try_solve_system(latex: str) -> Optional[SolveResult]:
+    """Attempt to parse and solve a system of multiple equations."""
+    eq_strings = _extract_system_equations(latex)
+    if not eq_strings:
+        return None
+
+    parsed_eqs = []
+    for eq_str in eq_strings:
+        try:
+            parsed = parse_latex_expression(eq_str)
+            parsed_eqs.append(parsed)
+        except Exception as exc:  # noqa: BLE001
+            logger.info("Failed to parse system component %r: %s", eq_str, exc)
+            return None
+
+    if len(parsed_eqs) < 2:
+        return None
+
+    all_symbols = sorted(
+        list(set().union(*[e.free_symbols for e in parsed_eqs if hasattr(e, "free_symbols")])),
+        key=lambda s: s.name,
+    )
+    if not all_symbols:
+        return None
+
+    try:
+        solutions = sympy.solve(parsed_eqs, all_symbols)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("sympy.solve failed for system %r: %s", latex, exc)
+        return None
+
+    readable_solutions = []
+    if isinstance(solutions, dict):
+        readable_solutions.append(
+            ", ".join(f"{k.name} = {sympy.latex(v)}" for k, v in sorted(solutions.items(), key=lambda item: item[0].name))
+        )
+    elif isinstance(solutions, list):
+        for sol in solutions:
+            if isinstance(sol, dict):
+                readable_solutions.append(
+                    ", ".join(f"{k.name} = {sympy.latex(v)}" for k, v in sorted(sol.items(), key=lambda item: item[0].name))
+                )
+            elif isinstance(sol, tuple):
+                readable_solutions.append(
+                    ", ".join(f"{sym.name} = {sympy.latex(val)}" for sym, val in zip(all_symbols, sol))
+                )
+            else:
+                readable_solutions.append(str(sol))
+
+    steps = ["\\text{System of equations:}"]
+    for idx, eq in enumerate(parsed_eqs, start=1):
+        steps.append(f"\\text{{Eq ({idx}): }} {sympy.latex(eq)}")
+
+    if readable_solutions:
+        for s in readable_solutions:
+            steps.append(f"\\text{{Final Solution: }} {s}")
+    else:
+        steps.append("\\text{No solution found}")
+
+    return SolveResult(
+        original_latex=latex,
+        sympy_input="; ".join(eq_strings),
+        kind="system",
+        solutions=readable_solutions,
+        steps=steps,
+    )
+
+
 def solve_expression(latex: str) -> SolveResult:
     """Parse and solve/simplify a recognized LaTeX equation or expression."""
+    system_result = _try_solve_system(latex)
+    if system_result is not None:
+        return system_result
+
     expr = parse_latex_expression(latex)
     cleaned = _clean_latex_for_parsing(latex)
 

@@ -14,6 +14,7 @@ import math
 import os
 import random
 import threading
+import re
 from dataclasses import dataclass
 from typing import List, Optional
 
@@ -23,6 +24,14 @@ from PIL import Image, ImageEnhance
 from utils.logger import get_logger
 
 logger = get_logger(__name__)
+
+
+def _normalize_latex_output(latex: str) -> str:
+    if not latex:
+        return latex
+    # Strip font styling macros like \mathbb{...}, \mathrm{...}, \mathbf{...}, \mathcal{...}, \text{...}
+    cleaned = re.sub(r"\\(?:math(?:it|rm|bf|cal|tt|sf|bb)|text|operatorname)\{([^}]*)\}", r"\1", latex)
+    return cleaned.strip()
 
 
 class ModelLoadError(Exception):
@@ -104,6 +113,7 @@ class TrOCRMathRecognizer:
             with torch.inference_mode():
                 generated_ids = self._model.generate(inputs["pixel_values"])
             latex = self._processor.batch_decode(generated_ids, skip_special_tokens=True)[0].strip()
+            latex = _normalize_latex_output(latex)
 
             confidence = max(0.65, min(1.0, quality_score + 0.2))
             logger.info("TrOCR Math recognition complete. latex=%r", latex)
@@ -244,7 +254,10 @@ class Pix2TexRecognizer:
         confidence = max(0.0, min(1.0, 0.6 * agreement + 0.4 * quality_score))
 
         # ---- Method 2: Fallback on low confidence or suspicious LaTeX artifacts -----
-        suspicious_artifacts = ["\\mathcal", "\\script", "\\dot", "\\ddot", "\\kappa", "\\chi", "\\Xi", "\\lambda", "ll}", "-\\!:"]
+        suspicious_artifacts = [
+            "\\mathbb", "\\mathbf", "\\mathrm", "\\mathfrak", "\\mathcal", "\\script",
+            "\\dot", "\\ddot", "\\kappa", "\\chi", "\\Xi", "\\lambda", "ll}", "-\\!:"
+        ]
         has_suspicious_artifact = any(art in best_latex for art in suspicious_artifacts)
 
         if confidence < 0.55 or has_suspicious_artifact:
@@ -258,6 +271,9 @@ class Pix2TexRecognizer:
                 return trocr.recognize(image, quality_score=quality_score)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("TrOCR-Math fallback failed: %s. Using Pix2Tex result.", exc)
+
+        best_latex = _normalize_latex_output(best_latex)
+        samples = [_normalize_latex_output(s) for s in samples]
 
         logger.info(
             "Recognition complete. latex=%r agreement=%.3f quality=%.3f confidence=%.3f",

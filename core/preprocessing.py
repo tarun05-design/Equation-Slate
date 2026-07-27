@@ -389,16 +389,20 @@ def preprocess_image(image_bytes: bytes, target_width: int = 224, target_height:
         cleaned = enhance_strokes(threshold(denoised))
         logger.debug("Noise sigma=%.2f (>%.1f) -- applied denoise + threshold + stroke enhancement.", noise_sigma, NOISE_SIGMA_THRESHOLD)
     else:
-        # Check background variation to detect paper/photo uploads vs digital renders
-        bg_std = float(np.std(gray))
+        # Check background variation to detect paper/photo uploads vs digital renders.
+        # Measure standard deviation of background pixels ONLY (above Otsu threshold),
+        # so drawing ink on a white canvas doesn't inflate bg_std.
+        otsu_val, _ = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+        bg_mask = gray > otsu_val
+        bg_std = float(np.std(gray[bg_mask])) if np.any(bg_mask) else 0.0
         if bg_std > 12.0:
             denoised = gray
             cleaned = enhance_strokes(threshold(gray))
-            logger.debug("Paper background detected (std=%.2f) -- applied threshold + stroke enhancement.", bg_std)
+            logger.debug("Paper background detected (bg_std=%.2f) -- applied threshold + stroke enhancement.", bg_std)
         else:
             denoised = gray
             cleaned = gray
-            logger.debug("Clean digital input (std=%.2f) -- skipping thresholding.", bg_std)
+            logger.debug("Clean digital input (bg_std=%.2f) -- skipping thresholding.", bg_std)
 
     cropped = crop_to_content(cleaned)
     sized = normalize_size(cropped)
