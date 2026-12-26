@@ -18,6 +18,7 @@ concern can be tested and reasoned about independently.
 
 import base64
 import binascii
+import os
 import time
 import uuid
 
@@ -41,8 +42,9 @@ def create_app():
     cfg.MODEL_WEIGHTS_DIR.mkdir(parents=True, exist_ok=True)
 
     recognizer = get_recognizer(device=cfg.DEVICE, weights_dir=cfg.MODEL_WEIGHTS_DIR)
-    import threading
-    threading.Thread(target=recognizer.warm_up, daemon=True).start()
+    if not getattr(cfg, "TESTING", False):
+        import threading
+        threading.Thread(target=recognizer.warm_up, daemon=True).start()
 
     # ------------------------------------------------------------------
     # Helpers
@@ -64,9 +66,11 @@ def create_app():
                 )
             return file.read()
 
-        payload = req.get_json(silent=True) or {}
+        payload = req.get_json(silent=True)
+        if not isinstance(payload, dict):
+            payload = {}
         data_url = payload.get("image_data")
-        if not data_url:
+        if not isinstance(data_url, str) or not data_url:
             raise PreprocessingError("No image file or canvas drawing was provided.")
 
         try:
@@ -197,4 +201,10 @@ app = create_app()
 if __name__ == "__main__":
     # Local development entry point. In production, use gunicorn (see
     # Dockerfile / README) rather than the Flask dev server.
-    app.run(host="0.0.0.0", port=7860, debug=app.config.get("DEBUG", False))
+    use_reloader = os.environ.get("FLASK_USE_RELOADER", "false").lower() == "true"
+    app.run(
+        host="0.0.0.0",
+        port=7860,
+        debug=app.config.get("DEBUG", False),
+        use_reloader=use_reloader,
+    )

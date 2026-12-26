@@ -42,6 +42,7 @@
   const resultsBody = document.getElementById("resultsBody");
   const confidenceBadge = document.getElementById("confidenceBadge");
   const confidenceValue = document.getElementById("confidenceValue");
+  const renderedEq = document.getElementById("renderedEq");
   const latexOutput = document.getElementById("latexOutput");
   const solutionOutput = document.getElementById("solutionOutput");
   const samplesList = document.getElementById("samplesList");
@@ -55,18 +56,26 @@
   // ------------------------------------------------------------------
   // Health check
   // ------------------------------------------------------------------
-  fetch("/healthz")
-    .then((r) => r.json())
-    .then((data) => {
-      statusPill.classList.add(data.model_loaded ? "ready" : "ready");
-      statusText.textContent = data.model_loaded
-        ? "Model ready"
-        : "Model loads on first request";
-    })
-    .catch(() => {
-      statusPill.classList.add("error");
-      statusText.textContent = "Server unreachable";
-    });
+  function checkHealth() {
+    fetch("/healthz")
+      .then((r) => r.json())
+      .then((data) => {
+        statusPill.classList.remove("error");
+        statusPill.classList.toggle("ready", Boolean(data.model_loaded));
+        statusText.textContent = data.model_loaded
+          ? "Model ready"
+          : "Warming up model…";
+        if (!data.model_loaded) {
+          setTimeout(checkHealth, 3000);
+        }
+      })
+      .catch(() => {
+        statusPill.classList.remove("ready");
+        statusPill.classList.add("error");
+        statusText.textContent = "Server unreachable";
+      });
+  }
+  checkHealth();
 
   // ------------------------------------------------------------------
   // Tabs
@@ -117,6 +126,11 @@
     evt.preventDefault();
     drawing = true;
     lastPoint = getPoint(evt);
+    const penVal = parseInt(penWidthInput.value, 10);
+    ctx.fillStyle = "#000000";
+    ctx.beginPath();
+    ctx.arc(lastPoint.x, lastPoint.y, (penVal * lastPoint.scale) / 2, 0, Math.PI * 2);
+    ctx.fill();
   }
 
   function moveDraw(evt) {
@@ -154,8 +168,8 @@
 
   function canvasHasInk() {
     const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
-    for (let i = 0; i < data.length; i += 4 * 37) {
-      // sample every ~37th pixel for speed; any non-white pixel counts as ink
+    for (let i = 0; i < data.length; i += 4 * 4) {
+      // sample every 4th pixel for speed; any non-white pixel counts as ink
       if (data[i] < 250 || data[i + 1] < 250 || data[i + 2] < 250) return true;
     }
     return false;
@@ -164,7 +178,7 @@
   // ------------------------------------------------------------------
   // Upload
   // ------------------------------------------------------------------
-  dropzone.addEventListener("click", () => fileInput.click());
+  // #dropzone is a <label for="fileInput">, so clicks natively open fileInput.
 
   ["dragenter", "dragover"].forEach((evtName) => {
     dropzone.addEventListener(evtName, (e) => {
@@ -233,10 +247,15 @@
         headers,
         body,
       });
-      const data = await response.json();
+      let data = {};
+      try {
+        data = await response.json();
+      } catch (_e) {
+        data = {};
+      }
 
       if (!response.ok) {
-        showError(data.error || "Something went wrong.");
+        showError(data.error || `Server error (${response.status}).`);
         return;
       }
 
@@ -274,7 +293,7 @@
     confidenceBadge.hidden = false;
     confidenceValue.textContent = `${Math.round(data.confidence * 100)}%`;
 
-    renderedEq.innerHTML = `\\[${data.latex}\\]`;
+    renderedEq.textContent = `\\[${data.latex}\\]`;
     if (latexOutput) latexOutput.textContent = data.latex;
 
     solutionOutput.innerHTML = "";
@@ -313,7 +332,7 @@
         sol.steps.forEach((stepTex, idx) => {
           const li = document.createElement("li");
           li.className = "step-item";
-          li.innerHTML = `\\[${stepTex}\\]`;
+          li.textContent = `\\[${stepTex}\\]`;
           ol.appendChild(li);
 
           let cleanStep = stepTex
@@ -330,12 +349,29 @@
 
       currentSolutionText = copyLines.join("\n");
     } else if (data.solve_warning) {
-      solutionOutput.innerHTML = `<span class="warning">${data.solve_warning}</span>`;
+      const warnSpan = document.createElement("span");
+      warnSpan.className = "warning";
+      warnSpan.textContent = data.solve_warning;
+      solutionOutput.appendChild(warnSpan);
       currentSolutionText = data.solve_warning;
     }
 
+    const typesetTargets = [renderedEq, solutionOutput];
     if (window.MathJax && window.MathJax.typesetPromise) {
-      window.MathJax.typesetPromise([renderedEq, solutionOutput]).catch(() => {});
+      window.MathJax.typesetPromise(typesetTargets).catch(() => {});
+    } else {
+      const mjScript = document.getElementById("MathJax-script");
+      if (mjScript) {
+        mjScript.addEventListener(
+          "load",
+          () => {
+            if (window.MathJax && window.MathJax.typesetPromise) {
+              window.MathJax.typesetPromise(typesetTargets).catch(() => {});
+            }
+          },
+          { once: true }
+        );
+      }
     }
 
     samplesList.innerHTML = "";

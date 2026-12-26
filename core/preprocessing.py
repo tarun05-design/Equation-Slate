@@ -62,17 +62,41 @@ class PreprocessingResult:
 
 
 def decode_image_bytes(image_bytes: bytes) -> np.ndarray:
-    """Decode raw bytes (from an upload or canvas export) into a BGR numpy array."""
+    """Decode raw bytes (from an upload or canvas export) into a BGR numpy array.
+
+    Uses IMREAD_UNCHANGED so RGBA PNGs retain their alpha channel and are
+    composited onto a solid background instead of silently turning transparent
+    pixels black.
+    """
     if not image_bytes:
         raise PreprocessingError("No image data received.")
 
     np_arr = np.frombuffer(image_bytes, dtype=np.uint8)
-    image = cv2.imdecode(np_arr, cv2.IMREAD_COLOR)
+    image = cv2.imdecode(np_arr, cv2.IMREAD_UNCHANGED)
 
     if image is None:
         raise PreprocessingError(
             "Could not decode the image. Please upload a valid PNG/JPEG file."
         )
+
+    if image.ndim == 2:
+        return cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
+
+    if image.ndim == 3 and image.shape[2] == 4:
+        alpha = image[:, :, 3:4].astype(np.float32) / 255.0
+        bgr = image[:, :, :3].astype(np.float32)
+        opaque_mask = image[:, :, 3] > 128
+        transparent_ratio = 1.0 - (np.count_nonzero(opaque_mask) / image[:, :, 3].size)
+        # If light/white ink is drawn on a transparent canvas, composite onto
+        # black so normalize_polarity can invert it cleanly rather than erasing it.
+        if transparent_ratio > 0.3 and np.any(opaque_mask):
+            mean_fg_luma = float(np.mean(bgr[opaque_mask]))
+            bg_val = 0.0 if mean_fg_luma > 180.0 else 255.0
+        else:
+            bg_val = 255.0
+        composited = bgr * alpha + bg_val * (1.0 - alpha)
+        return np.clip(composited, 0, 255).astype(np.uint8)
+
     return image
 
 

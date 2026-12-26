@@ -421,7 +421,7 @@ body {
   border-radius: var(--radius-md);
   background: #F1F7F5;
   border: 1px solid #CFE3DD;
-  font-family: var(--font-body);
+  font-family: var(--font-display);
   font-size: 14px;
   color: var(--graphite);
   line-height: 1.6;

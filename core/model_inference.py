@@ -26,11 +26,30 @@ from utils.logger import get_logger
 logger = get_logger(__name__)
 
 
+_KNOWN_LATEX_FUNCTIONS = {
+    "sin", "cos", "tan", "csc", "sec", "cot",
+    "arcsin", "arccos", "arctan", "sinh", "cosh", "tanh",
+    "ln", "log", "exp", "lim", "max", "min", "det", "gcd",
+}
+
+
 def _normalize_latex_output(latex: str) -> str:
     if not latex:
         return latex
+
+    def _unwrap(match: re.Match) -> str:
+        inner = match.group(1).strip()
+        if inner in _KNOWN_LATEX_FUNCTIONS:
+            return f"\\{inner}"
+        return match.group(1)
+
     # Strip font styling macros like \mathbb{...}, \mathrm{...}, \mathbf{...}, \mathcal{...}, \text{...}
-    cleaned = re.sub(r"\\(?:math(?:it|rm|bf|cal|tt|sf|bb)|text|operatorname)\{([^}]*)\}", r"\1", latex)
+    # while preserving leading backslash for standard math functions (e.g. \operatorname{sin} -> \sin).
+    cleaned = re.sub(
+        r"\\(?:math(?:it|rm|bf|cal|tt|sf|bb)|text|operatorname)\{([^}]*)\}",
+        _unwrap,
+        latex,
+    )
     return cleaned.strip()
 
 
@@ -98,6 +117,12 @@ class TrOCRMathRecognizer:
         except Exception as exc:  # noqa: BLE001
             logger.exception("Failed to load TrOCR Math model.")
             raise ModelLoadError(f"Could not load TrOCR Math model: {exc}") from exc
+
+    def warm_up(self):
+        if self._model is None:
+            with self._model_lock:
+                if self._model is None:
+                    self._processor, self._model = self._load_model()
 
     def recognize(self, image: Image.Image, quality_score: float = 0.5) -> RecognitionResult:
         if self._model is None:
@@ -172,11 +197,13 @@ class Pix2TexRecognizer:
 
     def warm_up(self):
         """Force model loading eagerly at app startup."""
-        _ = self.model
+        try:
+            _ = self.model
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Pix2Tex warm up skipped: %s", exc)
         try:
             trocr = TrOCRMathRecognizer.get_instance(device=self.device)
-            if trocr._model is None:
-                trocr._processor, trocr._model = trocr._load_model()
+            trocr.warm_up()
         except Exception as exc:  # noqa: BLE001
             logger.warning("TrOCR warm up skipped: %s", exc)
 
@@ -268,7 +295,10 @@ class Pix2TexRecognizer:
             )
             try:
                 trocr = TrOCRMathRecognizer.get_instance(device=self.device)
-                return trocr.recognize(image, quality_score=quality_score)
+                trocr_result = trocr.recognize(image, quality_score=quality_score)
+                if trocr_result.latex:
+                    return trocr_result
+                logger.warning("TrOCR-Math fallback returned empty LaTeX. Using Pix2Tex result.")
             except Exception as exc:  # noqa: BLE001
                 logger.warning("TrOCR-Math fallback failed: %s. Using Pix2Tex result.", exc)
 

@@ -43,18 +43,22 @@ class SolveResult:
 
 import re
 
+_KNOWN_LATEX_FUNCTIONS = {
+    "sin", "cos", "tan", "csc", "sec", "cot",
+    "arcsin", "arccos", "arctan", "sinh", "cosh", "tanh",
+    "ln", "log", "exp", "lim", "max", "min", "det", "gcd",
+}
 
-def _clean_latex_for_parsing(latex: str) -> str:
-    """Light normalization to improve parse_latex's success rate."""
-    cleaned = latex.strip()
-    cleaned = cleaned.strip("$").strip()
 
-    # Strip environment wrappers that trip up SymPy parse_latex
-    cleaned = re.sub(r"\\begin\{(?:array|cases|aligned|matrix|pmatrix|bmatrix|gather|subarray)\}(?:\{[^}]*\})?", "", cleaned)
-    cleaned = re.sub(r"\\end\{(?:array|cases|aligned|matrix|pmatrix|bmatrix|gather|subarray)\}", "", cleaned)
-    cleaned = cleaned.replace("&", "")
+def _unwrap_font_macro(match: re.Match) -> str:
+    inner = match.group(1).strip()
+    if inner in _KNOWN_LATEX_FUNCTIONS:
+        return f"\\{inner}"
+    return match.group(1)
 
-    # Strip redundant outer enclosing braces
+
+def _strip_outer_braces(text: str) -> str:
+    cleaned = text.strip()
     while cleaned.startswith("{") and cleaned.endswith("}"):
         depth = 0
         is_wrapped = True
@@ -70,9 +74,33 @@ def _clean_latex_for_parsing(latex: str) -> str:
             cleaned = cleaned[1:-1].strip()
         else:
             break
+    return cleaned
+
+
+def _clean_latex_for_parsing(latex: str) -> str:
+    """Light normalization to improve parse_latex's success rate."""
+    cleaned = latex.strip()
+    cleaned = cleaned.strip("$").strip()
+
+    # Strip environment wrappers that trip up SymPy parse_latex
+    cleaned = re.sub(r"\\begin\{(?:array|cases|aligned|matrix|pmatrix|bmatrix|gather|subarray)\}(?:\{[^}]*\})?", "", cleaned)
+    cleaned = re.sub(r"\\end\{(?:array|cases|aligned|matrix|pmatrix|bmatrix|gather|subarray)\}", "", cleaned)
+    cleaned = cleaned.replace("&", "")
+
+    # Strip outer brace/delimiter wrappers like \left\{ ... \right.
+    cleaned = re.sub(r"^\s*\\left\s*(?:\\\{|\.)\s*", "", cleaned)
+    cleaned = re.sub(r"\s*\\right\s*(?:\\\}|\.)\s*$", "", cleaned)
+
+    # Strip redundant outer enclosing braces
+    cleaned = _strip_outer_braces(cleaned)
 
     # Strip font styling macros like \mathit{...}, \mathrm{...}, \mathbf{...}, \mathcal{...}, \text{...}
-    cleaned = re.sub(r"\\(?:math(?:it|rm|bf|cal|tt|sf|bb)|text|operatorname)\{([^}]*)\}", r"\1", cleaned)
+    # while preserving leading backslash for standard math functions (e.g. \operatorname{sin} -> \sin).
+    cleaned = re.sub(
+        r"\\(?:math(?:it|rm|bf|cal|tt|sf|bb)|text|operatorname)\{([^}]*)\}",
+        _unwrap_font_macro,
+        cleaned,
+    )
     # Strip unbracketed old-style TeX font switches like \bf, \it, \rm, \sf, \tt, \cal, \bb
     cleaned = re.sub(r"\\(?:bf|it|rm|sf|tt|cal|bb)(?=[^a-zA-Z]|$)\s*", "", cleaned)
 
@@ -85,6 +113,10 @@ def _clean_latex_for_parsing(latex: str) -> str:
         r"\right)": ")",
         r"\left[": "[",
         r"\right]": "]",
+        r"\left|": "|",
+        r"\right|": "|",
+        r"\left.": "",
+        r"\right.": "",
         r"\cdot": "*",
         r"\times": "*",
     }
@@ -158,6 +190,8 @@ def _generate_solution_steps(
                         for factor, pow_val in factors:
                             f_eq = sympy.Eq(factor, 0)
                             f_sols = sympy.solve(f_eq, var)
+                            if not f_sols:
+                                continue
                             f_sols_str = ", ".join(sympy.latex(s) for s in f_sols)
                             if pow_val > 1:
                                 steps.append(f"\\text{{Factor }} ({sympy.latex(factor)})^{{{pow_val}}} = 0 \\implies {sympy.latex(var)} = {f_sols_str}")
@@ -199,18 +233,25 @@ def parse_latex_expression(latex: str) -> sympy.Basic:
             "The handwriting may have been misread -- try a clearer image."
         ) from exc
 
+    # SymPy's parse_latex parses \pi as Symbol('pi') rather than sympy.pi.
+    if hasattr(expr, "atoms") and sympy.Symbol("pi") in expr.atoms(sympy.Symbol):
+        expr = expr.subs(sympy.Symbol("pi"), sympy.pi)
+
     return expr
 
 
 def _is_ode_expression(expr: sympy.Basic) -> bool:
     """Check if a SymPy expression or Eq represents a differential equation."""
+    symbols = {s.name for s in expr.free_symbols} if hasattr(expr, "free_symbols") else set()
     if expr.has(sympy.Derivative):
-        return True
-    if hasattr(expr, "free_symbols"):
-        symbols = {s.name for s in expr.free_symbols}
-        ode_symbol_names = {"dx", "dy", "dt", "y'", "y''", "y'''", "y^{(1)}", "y^{(2)}", r"\dot{y}", r"\ddot{y}"}
-        if symbols & ode_symbol_names:
+        # Bare differentiation like \frac{d}{dx}(x^3) is an expression to evaluate,
+        # not an ODE, unless it is an equation or involves y / prime notation.
+        if isinstance(expr, sympy.Eq) or "y" in symbols:
             return True
+        return False
+    ode_symbol_names = {"dx", "dy", "dt", "y'", "y''", "y'''", "y^{(1)}", "y^{(2)}", r"\dot{y}", r"\ddot{y}"}
+    if symbols & ode_symbol_names:
+        return True
     return False
 
 
@@ -221,12 +262,25 @@ def _try_solve_ode(expr: sympy.Basic, latex: str, cleaned: str) -> Optional[Solv
     t_sym = sympy.Symbol("t")
 
     symbols = {s.name for s in expr.free_symbols} if hasattr(expr, "free_symbols") else set()
-    indep_sym = t_sym if ("dt" in symbols and "dx" not in symbols) else x_sym
+    deriv_vars = {
+        v.name
+        for d in expr.atoms(sympy.Derivative)
+        for v in d.variables
+        if isinstance(v, sympy.Symbol)
+    } if expr.has(sympy.Derivative) else set()
+
+    if ("dt" in symbols or "t" in deriv_vars) and "dx" not in symbols and "x" not in deriv_vars:
+        indep_sym = t_sym
+    else:
+        indep_sym = x_sym
     y_func = sympy.Function("y")(indep_sym)
 
     subs_map = {}
-    if "dx" in symbols and "dy" in symbols:
-        subs_map[sympy.Symbol("dx")] = 1
+    if "dy" in symbols and ("dx" in symbols or "dt" in symbols):
+        if "dx" in symbols:
+            subs_map[sympy.Symbol("dx")] = 1
+        if "dt" in symbols and indep_sym == t_sym:
+            subs_map[sympy.Symbol("dt")] = 1
         subs_map[sympy.Symbol("dy")] = sympy.Derivative(y_func, indep_sym)
         subs_map[y_sym] = y_func
     if "y'" in symbols:
@@ -295,6 +349,8 @@ def _extract_system_equations(latex: str) -> List[str]:
         cleaned,
     )
     cleaned = cleaned.replace("&", "")
+    cleaned = re.sub(r"^\s*\\left\s*(?:\\\{|\.)\s*", "", cleaned)
+    cleaned = re.sub(r"\s*\\right\s*(?:\\\}|\.)\s*$", "", cleaned)
 
     parts = re.split(r"\\\\|\\cr|\n|;", cleaned)
     if len(parts) == 1 and cleaned.count("=") > 1:
@@ -412,6 +468,24 @@ def solve_expression(latex: str) -> SolveResult:
         if ode_result is not None:
             return ode_result
 
+    # `parse_latex` auto-evaluates constant equalities (e.g. "2+2=4" -> S.true,
+    # "1=2" -> S.false) into BooleanAtom rather than Eq.
+    if isinstance(expr, sympy.logic.boolalg.BooleanAtom):
+        is_true = bool(expr)
+        verdict = "True (identity)" if is_true else "False (contradiction)"
+        steps = [
+            f"\\text{{Given equation: }} {cleaned}",
+            f"\\text{{Result: }} \\text{{{verdict}}}",
+        ]
+        return SolveResult(
+            original_latex=latex,
+            sympy_input=cleaned,
+            kind="equation",
+            solutions=[verdict] if is_true else [],
+            simplified=str(expr),
+            steps=steps,
+        )
+
     # `parse_latex` turns "a = b" into an Eq(a, b) automatically when the
     # source contains a top-level "=".
     if isinstance(expr, sympy.Eq):
@@ -437,10 +511,11 @@ def solve_expression(latex: str) -> SolveResult:
             steps=steps,
         )
 
-    # Bare expression: simplify symbolically and, if it has no free
-    # variables, also compute a numeric value.
+    # Bare expression: evaluate calculus/aggregate forms, simplify symbolically,
+    # and if it has no free variables, also compute a numeric value.
     try:
-        simplified = sympy.simplify(expr)
+        evaluated = expr.doit() if hasattr(expr, "doit") else expr
+        simplified = sympy.simplify(evaluated)
     except Exception as exc:  # noqa: BLE001
         logger.warning("sympy.simplify failed for %r: %s", latex, exc)
         raise SolverError("This expression could not be simplified.") from exc
